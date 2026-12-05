@@ -17,6 +17,8 @@ import os.log
 
 enum PeripheralConnectionCommand {
     case connect
+    /// Connect to learn which sensor this is; spaced out unless another app has just connected to it.
+    case identify
     case makeActive
     case ignore
 }
@@ -113,6 +115,9 @@ protocol G7BluetoothManagerDelegate: AnyObject {
 
     /// `needsCodeForSensor` or `isSearchingForSensor` changed.
     func bluetoothManagerStatusDidChange(_ manager: G7BluetoothManager)
+
+    /// Characteristics to subscribe to straight from the connect callback, before the queued setup runs.
+    func bluetoothManagerEarlySubscriptions(_ manager: G7BluetoothManager) -> [CGMServiceCharacteristicUUID]
 }
 
 extension G7BluetoothManagerDelegate {
@@ -121,6 +126,23 @@ extension G7BluetoothManagerDelegate {
     func bluetoothManagerCanAuthenticate(_ manager: G7BluetoothManager) -> Bool { true }
     func bluetoothManager(_ manager: G7BluetoothManager, didAdoptPeripheral identifier: UUID?) {}
     func bluetoothManagerStatusDidChange(_ manager: G7BluetoothManager) {}
+    func bluetoothManagerEarlySubscriptions(_ manager: G7BluetoothManager) -> [CGMServiceCharacteristicUUID] { [] }
+}
+
+/// performExpiringActivity, once-only: `onEnd` runs when `wait` elapses, when the system ends the
+/// hold, or when the returned release closure is called — whichever first, exactly once.
+@discardableResult
+func holdProcess(reason: String, upTo wait: TimeInterval, onEnd: @escaping (_ systemEnded: Bool) -> Void = { _ in }) -> () -> Void {
+    let gate = DispatchSemaphore(value: 0)
+    let once = NSLock(); var done = false
+    let end: (Bool) -> Void = { s in once.lock(); let first = !done; done = true; once.unlock(); if first { onEnd(s) } }
+    DispatchQueue.global(qos: .userInitiated).async {
+        ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { expired in
+            if expired { end(true); gate.signal(); return }
+            _ = gate.wait(timeout: .now() + wait); end(false)
+        }
+    }
+    return { gate.signal() }
 }
 
 /// Takes over acquisition where a platform cannot use the stock steps (watchOS: the app sleeps
@@ -139,8 +161,9 @@ protocol G7AcquisitionArm: AnyObject {
     func restored(_ peripheral: CBPeripheral)
     /// A reading's own sensor timestamp.
     func noteReading(at timestamp: Date)
-    /// Any wake: put acquisition right if a lost callback left nothing standing.
-    func recheck()
+    /// The session let go of its sensor (a new sensor, or a forget): drop everything about the old one,
+    /// including a request or hold still out for it.
+    func sensorForgotten()
 }
 
 /// C-216-B / W-7a: point-in-time BLE diagnostics snapshot for build-216 heartbeat consumers.
@@ -263,12 +286,6 @@ class G7BluetoothManager: NSObject {
     /// every connect issue), not binding-scoped; it is reset alongside this struct in
     /// `forgetPeripheral` for completeness. managerQueue-isolated.
     private struct BindingBLEState {
-        /// Wall-clock of the last real-time EGV on this binding (persists across reconnects).
-        var lastGlucoseAt: Date?
-        /// Wall-clock the ACTIVE peripheral last became `.connected`. Set/cleared ONLY for the active
-        /// binding (review A/H) and seeded once on adopt-if-already-connected (review D). Drives the
-        /// "connected zombie" age check.
-        var currentConnectionStartedAt: Date?
         /// C-212-1: wall-clock the active binding's current connect attempt was issued while it is
         /// still `.connecting`. Set on connect issue (or on C-216-W7 watchdog adoption of a
         /// restored/externally-created in-flight attempt); thereafter owned by the connect watchdog
@@ -278,9 +295,6 @@ class G7BluetoothManager: NSObject {
         /// otherwise disarm a newer attempt's watchdog (review). Drives the connect-attempt timeout that
         /// breaks a wedged `.connecting` peripheral (`connect()` has no timeout). Active binding only.
         var connectIssuedAt: Date?
-        /// Last re-kick time — debounce so the cancel path can't churn faster than the gate caps
-        /// reconnects (review H2).
-        var lastRekickAt: Date?
         /// Sliding window of issued-connect timestamps for the reconnect-storm throttle (C-210-7).
         var recentConnectIssueTimes: [Date] = []
         /// True while a drain-time gated-connect retry is queued, so repeated gating doesn't stack.
@@ -291,19 +305,8 @@ class G7BluetoothManager: NSObject {
         var connectWedgeTicks: Int = 0
         /// True once `connect_wedge_persistent` has been emitted for the current wedge episode.
         var wedgePersistentEmitted = false
-        /// Start delay (s) carried by the connect the watchdog is watching, so a deliberately delayed
-        /// reconnect (see `reconnectStartDelay`) is not mistaken for a wedge before the delay ends.
-        var connectStartDelay: TimeInterval = 0
     }
     private var bindingState = BindingBLEState()
-    /// TRIO-101: identifier of a restored, already-connected active peripheral whose `didConnect`
-    /// could not run at `willRestoreState` because the central was not yet `.poweredOn`. Consumed
-    /// (and always cleared) at the next `.poweredOn`. managerQueue-isolated.
-    private var pendingRestoredConnectedResume: UUID?
-    /// TRIO-101: restored peripherals whose stale-connect cancel could not run at `willRestoreState`
-    /// because the central was not yet `.poweredOn` (CoreBluetooth ignores the cancel then). Consumed
-    /// (and always cleared) at the next `.poweredOn`; replaced on each restore. managerQueue-isolated.
-    private var pendingStaleRestoredCancels: [CBPeripheral] = []
     /// Monotonic id bumped on every binding reset, captured by the delayed-retry closure so a stale
     /// closure from a prior binding no-ops instead of clearing the NEW binding's retry flag (review B).
     private var bindingGeneration = 0
@@ -328,13 +331,6 @@ class G7BluetoothManager: NSObject {
     /// Normal cadence is ~1 connect / 5-min reading; allow a few recovery retries, gate true storms
     /// (the 208/209 soak saw up to 16 did_connect in a 5-min window).
     private static let connectGateMaxPerWindow = 8
-    /// C-210-6: a bound peripheral with no EGV for longer than this is "stalled" — a connection event
-    /// then signals a fresh sensor window worth re-attaching to. > 2 missed 5-min cycles.
-    private static let rekickStallThreshold: TimeInterval = 12 * 60
-    /// C-210-6 (review H1): a CONNECTED peripheral silent this long is a zombie (> one 5-min cycle).
-    private static let zombieConnectionThreshold: TimeInterval = 6 * 60
-    /// C-210-6 (review H2): re-kick debounce; >= connectGateWindow.
-    private static let rekickMinInterval: TimeInterval = 300
     /// C-212-1: a connect attempt that never reaches `.connected` (and never fails) wedges the
     /// peripheral in `.connecting` forever — `connect()` has no timeout — and every later
     /// connectIfNotInFlight is skipped as in_flight (the build-211 multi-hour stall).
@@ -342,8 +338,7 @@ class G7BluetoothManager: NSObject {
     /// legitimately sits in `.connecting` for up to one full sensor period. The timeout must therefore
     /// exceed that period: 300 s + a 30 s margin. The old 60 s value (justified as "under the 5-min
     /// cadence") fired on every healthy pending connect and, when it fired late at the instant the
-    /// sensor's didConnect woke a suspended app, cancelled the live link (build 236 field data). A
-    /// connect lodged with a start delay is given that delay on top.
+    /// sensor's didConnect woke a suspended app, cancelled the live link (build 236 field data).
     static let connectAttemptTimeout: TimeInterval = 330
     /// TRIO-101: a watchdog tick this much later than its intended deadline means the process was
     /// very likely suspended and has just been woken (often by this very connection completing).
@@ -386,11 +381,10 @@ class G7BluetoothManager: NSObject {
     private static let centralReinitMinInterval: TimeInterval = 120
 
     /// Called on `managerQueue` when a real-time EGV is parsed: marks this connection as having
-    /// delivered glucose and stamps the binding-scoped last-EGV time.
+    /// delivered glucose (feeds telemetry only).
     func noteGlucoseReceived() {
         dispatchPrecondition(condition: .onQueue(managerQueue))
         receivedGlucoseSinceConnect = true
-        bindingState.lastGlucoseAt = Date()
     }
 
     /// Set while `reinitCentral` drops the peripheral manager, so the delegate is not told the sensor
@@ -414,17 +408,33 @@ class G7BluetoothManager: NSObject {
     private static let poweredOnRechecksBeforeRecreating = 10
     private static let maximumCentralRecreations = 5
 
-    /// The sensor advertises for other displays for ~20–24 s after closing a link; a connect into
-    /// that tail fails, and repeated failures make CoreBluetooth demand a very strong signal.
-    /// Whole seconds: CoreBluetooth rejects a fractional start delay as an invalid parameter.
-    static let reconnectStartDelay = 30
+    /// Keeps the app running from link-up until the rescan after it has run. Confined to `managerQueue`.
+    private var releaseLinkHold: (() -> Void)?
+
+    /// A scan finds an unidentified sensor whenever no other app holds it, so identify links from a
+    /// scan are spaced out; one on a peer-connected event goes straight away. Confined to `managerQueue`.
+    static let identifyConnectInterval: TimeInterval = 5 * 60
+    private var lastIdentifyConnect: [UUID: Date] = [:]
+
+    /// Restored before Bluetooth is on, when a connect would be dropped. Confined to `managerQueue`.
+    private var restoredPeripherals: [CBPeripheral] = []
 
     /// There is exactly one of these per session, and a pairing run borrows
     /// it rather than building a second: only one central per app may claim
     /// the restore identifier, and sharing the central is what lets the
     /// session adopt the connection pairing just authenticated instead of
     /// dropping it and waiting for the sensor's next advertisement.
-    override init() {
+    /// The state-restoration identifier, one per central: the session's, or the standby's that
+    /// follows a next sensor alongside it.
+    let restoreIdentifier: String
+    static let sessionRestoreIdentifier = "com.loudnate.CGMBLEKit"
+
+    override convenience init() {
+        self.init(restoreIdentifier: G7BluetoothManager.sessionRestoreIdentifier)
+    }
+
+    init(restoreIdentifier: String) {
+        self.restoreIdentifier = restoreIdentifier
         super.init()
 
         managerQueue.sync {
@@ -443,7 +453,7 @@ class G7BluetoothManager: NSObject {
     /// restoration option, which raises an exception outside an app with the
     /// bluetooth-central background mode.
     func makeCentralManager(queue: DispatchQueue) -> CBCentralManager {
-        return CBCentralManager(delegate: self, queue: queue, options: [CBCentralManagerOptionRestoreIdentifierKey: "com.loudnate.CGMBLEKit"])
+        return CBCentralManager(delegate: self, queue: queue, options: [CBCentralManagerOptionRestoreIdentifierKey: restoreIdentifier])
     }
 
     // MARK: - Actions
@@ -458,18 +468,22 @@ class G7BluetoothManager: NSObject {
         }
     }
 
-    /// Re-derives the watch's acquisition from the central's own state on a wake; nothing on the phone.
-    func recheckAcquisition() {
+    /// A wake, or a host's nudge: when the active sensor has neither a link nor a connect standing, put
+    /// acquisition right. Never touches a link that is up or a connect that is pending, so it cannot
+    /// take the sensor from another display.
+    func ensureConnectionActiveOrPending() {
         managerQueue.async {
             guard self.delegate != nil, self.centralManager.state == .poweredOn,
-                  (self.activePeripheral?.state ?? .disconnected) != .connected else { return }
-            self.acquisitionArm?.recheck()
+                  let peripheral = self.activePeripheral, peripheral.state == .disconnected else { return }
+            emitG7Telemetry("ensure_connection", "peripheral=\(peripheral.identifier.uuidString)")
+            self.managerQueue_scanForPeripheral()
         }
     }
 
     func forgetPeripheral() {
         managerQueue.async {
             self.activePeripheralManager = nil
+            self.acquisitionArm?.sensorForgotten()
             // C-210-6/7 (review A/B/C/D): binding reset. Reset binding-scoped recovery state in one
             // shot and bump the generation so any in-flight delayed retry from the prior binding no-ops;
             // drop stale managed peripherals so their late disconnect callbacks can't touch the new
@@ -576,34 +590,20 @@ class G7BluetoothManager: NSObject {
 
     func centralManager(_ central: CBCentralManager, connectionEventDidOccur event: CBConnectionEvent, for peripheral: CBPeripheral) {
         managerQueue.async {
-            // C-208-16b: handle `.peerConnected` for the BOUND peripheral too. This was
-            // previously gated to discovery mode (`activePeripheralIdentifier == nil`), so the
-            // system-level "the G7 just connected on this device" wake was dropped exactly when
-            // following a sensor — the dominant state. For a bound sensor this routes through
-            // `.makeActive` → `connectIfNotInFlight`, which is a no-op nudge when a pending
-            // connect already exists; the value is the wake + observability.
-            // Preserve the pre-208 discovery-mode behavior — when unbound, ANY connection event
-            // (incl. `.peerDisconnected`, i.e. another app just released the sensor's system
-            // connection) triggered discovery handling. For the bound case, only `.peerConnected`
-            // attaches.
-            guard event == .peerConnected || self.activePeripheralIdentifier == nil else { return }
             emitG7Telemetry(
                 "connection_event",
                 "event=\(event.rawValue) peripheral=\(peripheral.identifier.uuidString) bound=\(self.activePeripheralIdentifier != nil)"
             )
-            self.log.default("Peripheral from connectionEventDidOccur %{public}@", peripheral.identifier.uuidString)
-            // C-210-6: bound-but-stalled re-kick. If we are bound to THIS sensor but it has gone
-            // stalled (no EGV past `rekickStallThreshold`), a connection event means the sensor just
-            // opened a fresh window. The normal `handleDiscoveredPeripheral` -> `connectIfNotInFlight`
-            // path no-ops when the CB connection still looks alive, so force a re-attach to ride the
-            // window now instead of waiting on the host's own timer. HARD-GATED to the stalled case:
-            // re-kicking while healthy would tear down a live connection on every event and feed the
-            // reconnect storm the C-210-7 gate exists to suppress.
-            if self.shouldRekickBoundStalled(for: peripheral) {
-                self.rekickBoundStalledPeripheral(peripheral)
-                return
+            if self.activePeripheralIdentifier == nil {
+                // Our own link ending fires peerDisconnected; reconnecting on it kept an unidentified sensor busy.
+                guard event == .peerConnected, peripheral.state == .disconnected else { return }
+                self.log.default("Discovered peripheral from connectionEventDidOccur %{public}@", peripheral.identifier.uuidString)
+                self.handleDiscoveredPeripheral(peripheral, peerConnected: true)
+            } else if event == .peerConnected, peripheral.identifier == self.activePeripheralIdentifier,
+                      peripheral.state == .disconnected {
+                self.reconnectLog("Connecting on peer-connected event")
+                self.handleDiscoveredPeripheral(peripheral)
             }
-            self.handleDiscoveredPeripheral(peripheral)
         }
     }
 
@@ -634,12 +634,6 @@ class G7BluetoothManager: NSObject {
 
         if let arm = acquisitionArm {
             arm.scan()
-            return
-        }
-
-        // Leave a pending (delayed) reconnect alone; a plain connect now could land in the advertising tail.
-        guard currentState != .connecting else {
-            log.default("Not scanning: active peripheral has a connect pending")
             return
         }
 
@@ -738,41 +732,10 @@ class G7BluetoothManager: NSObject {
         }
     }
 
-    /// Lodges the active peripheral's reconnect at once, so it stands even if the app is suspended,
-    /// with a start delay that lets the sensor's advertising tail pass first.
-    private func reconnectAfterAdvertisingTail(_ peripheral: CBPeripheral) {
-        dispatchPrecondition(condition: .onQueue(managerQueue))
-        reconnectLog("Reconnecting with a \(G7BluetoothManager.reconnectStartDelay) s start delay")
-        handleDiscoveredPeripheral(peripheral, connectOptions: [CBConnectPeripheralOptionStartDelayKey: NSNumber(value: G7BluetoothManager.reconnectStartDelay)])
-    }
-
     /// To both the system log and the host's device log, so field reports show it.
     private func reconnectLog(_ line: String) {
         log.default("%{public}@", line)
         delegate?.bluetoothManager(self, logEvent: line)
-    }
-
-    /// Why a link ended, which decides how we reconnect (TRIO-101).
-    enum LinkEndCause {
-        /// The sensor closed the link (`CBError.peripheralDisconnected`).
-        case remoteClose
-        /// We cancelled it (watchdog, explicit cancel), or it ended with any other error.
-        case localCancel
-        /// `didFailToConnect`.
-        case failedToConnect
-
-        var telemetryName: String {
-            switch self {
-            case .remoteClose: return "remote_close"
-            case .localCancel: return "local_cancel"
-            case .failedToConnect: return "failed_to_connect"
-            }
-        }
-    }
-
-    enum ReconnectPlan: Equatable {
-        case startDelay(seconds: Int)
-        case rescan(afterSeconds: TimeInterval)
     }
 
     enum RestoredConnectedResume: Equatable {
@@ -805,54 +768,26 @@ class G7BluetoothManager: NSObject {
         return hasActiveBinding && !isActivePeripheral && state == .connecting && !isManaged && !isPendingDiscovery
     }
 
-    /// Chooses the reconnect mode by WHY the link ended (TRIO-101).
-    /// - Not the active peripheral, or central not poweredOn: rescan. C-207-2: the 2 s grace lets the
-    ///   transmitter finish its normal between-reading shutdown AFTER it has delivered an EGV; with no
-    ///   glucose yet (pre-auth / pre-EGV) it is likely still advertising, so rescan at once.
-    /// - watchOS (stock path only; the arm path returns before this): upstream never runs the start
-    ///   delay there because the option doesn't seem to work. Build 236 applied it anyway and watch
-    ///   EGV fell from ~4.3/h to 1.4/h, so rescan as 235 did.
-    /// - iOS, sensor closed the link: it is about to sit in its ~20–24 s advertising tail, so use the
-    ///   start delay to keep the reconnect out of it.
-    /// - iOS, our own cancel or a failed connect: the sensor is usually still mid-window. 235 rescanned
-    ///   at once and recaught the burst; 236's 30 s delay missed it. Rescan.
-    static func reconnectPlan(cause: LinkEndCause, isActivePeripheral: Bool, centralPoweredOn: Bool, isWatchOS: Bool, hadGlucose: Bool) -> ReconnectPlan {
-        let rescan = ReconnectPlan.rescan(afterSeconds: hadGlucose ? 2 : 0)
-        guard isActivePeripheral, centralPoweredOn else { return rescan }
-        if isWatchOS { return rescan }
-        switch cause {
-        case .remoteClose:
-            return .startDelay(seconds: reconnectStartDelay)
-        case .localCancel, .failedToConnect:
-            return rescan
+    /// Stock path only (no arm).
+    private func resumeAfterLinkEnded(_ peripheral: CBPeripheral) {
+        dispatchPrecondition(condition: .onQueue(managerQueue))
+        emitG7Telemetry("rescan_scheduled", "delay_s=2 had_glucose=\(receivedGlucoseSinceConnect) mode=rescan")
+        reconnectLog("Rescanning after a 2 s sleep")
+        holdLink(reason: "G7 reconnect", upTo: 10)
+        managerQueue.asyncAfter(deadline: .now() + 2) {
+            self.managerQueue_scanForPeripheral()
+            self.releaseLinkHold?()
+            self.releaseLinkHold = nil
         }
     }
 
-    /// Stock path only (no arm): picks start-delay reconnect or rescan per `reconnectPlan`.
-    private func resumeAfterLinkEnded(_ peripheral: CBPeripheral, cause: LinkEndCause) {
+    private func holdLink(reason: String, upTo wait: TimeInterval) {
         dispatchPrecondition(condition: .onQueue(managerQueue))
-        #if os(watchOS)
-        let isWatchOS = true
-        #else
-        let isWatchOS = false
-        #endif
-        let plan = G7BluetoothManager.reconnectPlan(
-            cause: cause,
-            isActivePeripheral: peripheral == activePeripheral,
-            centralPoweredOn: centralManager.state == .poweredOn,
-            isWatchOS: isWatchOS,
-            hadGlucose: receivedGlucoseSinceConnect
-        )
-        switch plan {
-        case .rescan(let settleDelay):
-            // C-208-15: observability only — makes the self-initiated rescan visible in telemetry.
-            emitG7Telemetry("rescan_scheduled", "delay_s=\(Int(settleDelay)) had_glucose=\(receivedGlucoseSinceConnect) mode=rescan cause=\(cause.telemetryName)")
-            managerQueue.asyncAfter(deadline: .now() + settleDelay) { [weak self] in
-                self?.managerQueue_scanForPeripheral()
+        releaseLinkHold?()
+        releaseLinkHold = holdProcess(reason: reason, upTo: wait) { [weak self] systemEnded in
+            if systemEnded {
+                self?.reconnectLog("System ended the hold for \(reason)")
             }
-        case .startDelay(let seconds):
-            emitG7Telemetry("rescan_scheduled", "delay_s=\(seconds) had_glucose=\(receivedGlucoseSinceConnect) mode=start_delay cause=\(cause.telemetryName)")
-            reconnectAfterAdvertisingTail(peripheral)
         }
     }
 
@@ -871,21 +806,14 @@ class G7BluetoothManager: NSObject {
     /// connected. Discovery callbacks fan in from several paths (scan restart, connectionEvent,
     /// willRestoreState, didDiscover); without this guard each can stack a redundant
     /// `connect(peripheral)` on an already-in-flight connection. Skipped calls are recorded so the
-    /// dedup is observable in telemetry. `options` carries the delayed-reconnect start delay.
-    private func connectIfNotInFlight(_ peripheral: CBPeripheral, options: [String: Any]? = nil) {
+    /// dedup is observable in telemetry.
+    private func connectIfNotInFlight(_ peripheral: CBPeripheral) {
         dispatchPrecondition(condition: .onQueue(managerQueue))
         guard peripheral.state != .connecting, peripheral.state != .connected else {
             emitG7Telemetry(
                 "connect_skipped",
                 "reason=in_flight peripheral=\(peripheral.identifier.uuidString) state=\(peripheral.state.rawValue)"
             )
-            // C-210-6 (review D): adopt an already-`.connected` ACTIVE binding (CB restore / retrieve)
-            // that skipped `didConnect`, so the zombie clock isn't permanently nil and re-kick can
-            // eventually qualify. Seed once, active binding only.
-            if peripheral.identifier == activePeripheralIdentifier, peripheral.state == .connected,
-               bindingState.currentConnectionStartedAt == nil {
-                bindingState.currentConnectionStartedAt = Date()
-            }
             // C-216-W7 (arm-on-adopt): a `.connecting` peripheral this process never issued a connect
             // for — CoreBluetooth restores pending connects across relaunch, and willRestoreState →
             // handleDiscoveredPeripheral lands here — was previously invisible to the C-212-1
@@ -900,8 +828,6 @@ class G7BluetoothManager: NSObject {
                         bindingState.connectIssuedAt = Date()
                         bindingState.connectWedgeTicks = 0
                         bindingState.wedgePersistentEmitted = false
-                        // An adopted attempt may be a start-delayed reconnect lodged before a relaunch.
-                        bindingState.connectStartDelay = TimeInterval(G7BluetoothManager.reconnectStartDelay)
                         emitG7Telemetry("connect_watchdog_adopted", "scope=bound peripheral=\(peripheral.identifier.uuidString)")
                         scheduleConnectTimeout(peripheral)
                     }
@@ -933,14 +859,13 @@ class G7BluetoothManager: NSObject {
         bindingState.recentConnectIssueTimes.append(now)
         // C-207-2: a fresh connect attempt opens a new "did this connection deliver an EGV?" window.
         receivedGlucoseSinceConnect = false
-        centralManager.connect(peripheral, options: options)
+        centralManager.connect(peripheral)
         // C-212-1: arm a timeout for the active binding's connect so a wedged `.connecting` attempt
         // (no didConnect / didFailToConnect) can't stall recovery indefinitely. Active binding only.
         if peripheral.identifier == activePeripheralIdentifier {
             bindingState.connectIssuedAt = now
             bindingState.connectWedgeTicks = 0
             bindingState.wedgePersistentEmitted = false
-            bindingState.connectStartDelay = (options?[CBConnectPeripheralOptionStartDelayKey] as? NSNumber)?.doubleValue ?? 0
             scheduleConnectTimeout(peripheral)
         } else {
             // C-216-W7: close C-212-1's accepted limitation E — an unbound discovery-mode connect
@@ -951,59 +876,6 @@ class G7BluetoothManager: NSObject {
             pendingDiscoveryConnects[peripheral.identifier] = now
             scheduleDiscoveryConnectTimeout(peripheral)
         }
-    }
-
-    /// C-210-6: true ONLY for a genuine zombie — bound to this peripheral, globally stalled (no EGV
-    /// past `rekickStallThreshold`), AND this specific connection has been `.connected` longer than a
-    /// reading cycle without delivering an EGV. Never true for a `.connecting` or freshly connected
-    /// peripheral (a fresh post-gap recovery attach must not be cancelled — review H1), nor more than
-    /// once per `rekickMinInterval` per binding (review H2).
-    private func shouldRekickBoundStalled(for peripheral: CBPeripheral) -> Bool {
-        dispatchPrecondition(condition: .onQueue(managerQueue))
-        guard let activeID = activePeripheralIdentifier, activeID == peripheral.identifier else { return false }
-        // M-b (review round 3, accepted limitation): re-kick requires an in-process EGV baseline
-        // (lastGlucoseAt non-nil). A nil clock after a cold launch / CB restore deliberately does NOT
-        // qualify — treating nil as "stalled" would re-kick during the ~27-min warmup (no EGVs,
-        // connection up past the zombie threshold). The fork has no warmup signal; cold-restore-into-
-        // stalled recovers via the watch adapter watchdog or the first EGV.
-        guard let last = bindingState.lastGlucoseAt, Date().timeIntervalSince(last) > Self.rekickStallThreshold else { return false }
-        // review round 3 (High): do NOT also require a never-delivered-EGV flag — that would narrow the
-        // zombie to "this connection never delivered ANY EGV" and miss a connection that delivered one
-        // EGV then went silent. The connection-age guard already excludes a fresh attach, and the
-        // global-stall guard above already excludes a connection that is actually delivering.
-        guard peripheral.state == .connected,
-              let connectedAt = bindingState.currentConnectionStartedAt,
-              Date().timeIntervalSince(connectedAt) > Self.zombieConnectionThreshold else { return false }
-        if let lastRekick = bindingState.lastRekickAt, Date().timeIntervalSince(lastRekick) < Self.rekickMinInterval { return false }
-        return true
-    }
-
-    /// C-210-6: re-kick a proven zombie (guaranteed `.connected` by `shouldRekickBoundStalled`).
-    /// Cancelling the EGV-silent connection drives the existing disconnect → `resumeAfterLinkEnded`
-    /// path, reconnecting onto the window the connection event signalled. The reconnect is still
-    /// subject to the C-210-7 gate, and the `lastRekickAt` debounce bounds how often this can fire —
-    /// so a persistent stall cannot storm.
-    private func rekickBoundStalledPeripheral(_ peripheral: CBPeripheral) {
-        dispatchPrecondition(condition: .onQueue(managerQueue))
-        // review round 4 (codex Medium): the connection-event peripheral can be a FRESH CBPeripheral
-        // object for the active UUID while the manager still holds a stale one. Cancelling the event
-        // object directly would then trip `peripheral != activePeripheral` in didDisconnect and drop
-        // the active map entry, blunting recovery. Adopt the event object as the active peripheral
-        // first, so we cancel the object the manager and CoreBluetooth agree on and didDisconnect
-        // keeps the binding's map entry. (Same UUID, so no binding change / no generation bump.)
-        if activePeripheralManager?.peripheral !== peripheral {
-            activePeripheralManager?.peripheral = peripheral
-            lockedPeripheralIdentifier.value = peripheral.identifier
-        }
-        bindingState.lastRekickAt = Date()
-        let stallAge = bindingState.lastGlucoseAt.map { Int(Date().timeIntervalSince($0)) } ?? -1
-        let connAge = bindingState.currentConnectionStartedAt.map { Int(Date().timeIntervalSince($0)) } ?? -1
-        emitG7Telemetry(
-            "connection_event_rekick",
-            "peripheral=\(peripheral.identifier.uuidString) stall_age_s=\(stallAge) conn_age_s=\(connAge)"
-        )
-        receivedGlucoseSinceConnect = false
-        centralManager.cancelPeripheralConnection(peripheral)
     }
 
     /// C-210-7 (review/codex Blocker): queue a single drain-time retry for a gated connect, so a
@@ -1039,7 +911,7 @@ class G7BluetoothManager: NSObject {
     /// (no didConnect/didFailToConnect) would otherwise be skipped as in_flight by every later
     /// connectIfNotInFlight forever — the build-211 multi-hour in-flight stall. While the active
     /// binding has a pending connect (connectIssuedAt set), re-check every `connectAttemptTimeout`
-    /// (330 s, TRIO-101; the first check also waits out a start-delayed reconnect's `connectStartDelay`):
+    /// (330 s, TRIO-101):
     ///   - `.connecting` past the timeout → wedged: cancel and keep watching. Cancelling a pending
     ///     connect may fire NO delegate callback and CB clears state asynchronously, so we must not
     ///     rescan now (an immediate connectIfNotInFlight would skip as in_flight and re-wedge) — keep
@@ -1066,10 +938,7 @@ class G7BluetoothManager: NSObject {
         let gen = bindingGeneration
         let pid = peripheral.identifier
         let issuedAt = bindingState.connectIssuedAt
-        // Only the first tick after an issue carries the start delay; a re-armed tick follows a cancel
-        // + re-issue (which sets a fresh delay of its own) or a plain cancel-and-wait.
-        let startDelay = bindingState.connectWedgeTicks == 0 ? bindingState.connectStartDelay : 0
-        let delay = deferredRecheck ? Self.connectWatchdogRecheckDelay : Self.connectAttemptTimeout + startDelay
+        let delay = deferredRecheck ? Self.connectWatchdogRecheckDelay : Self.connectAttemptTimeout
         let intendedAt = Date().addingTimeInterval(delay)
         managerQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
@@ -1162,6 +1031,11 @@ class G7BluetoothManager: NSObject {
     private func reinitCentral(reason: String) -> Bool {
         dispatchPrecondition(condition: .onQueue(managerQueue))
         guard G7BackgroundHints.isCentralReinitEnabled else { return false }
+        // Never take a live link down on our own initiative (phone and watch may each hold one to the sensor).
+        if let active = activePeripheral, active.state == .connected {
+            emitG7Telemetry("central_reinit_refused", "reason=\(reason) active_state=connected")
+            return false
+        }
         if let last = lastCentralReinitAt, Date().timeIntervalSince(last) < Self.centralReinitMinInterval {
             return false
         }
@@ -1323,7 +1197,7 @@ class G7BluetoothManager: NSObject {
         return G7PeripheralManager(peripheral: peripheral, configuration: .dexcomG7, centralManager: centralManager)
     }
 
-    func handleDiscoveredPeripheral(_ peripheral: CBPeripheral, advertisementData: [String: Any] = [:], rssi: NSNumber = 127, connectOptions: [String: Any]? = nil) {
+    func handleDiscoveredPeripheral(_ peripheral: CBPeripheral, advertisementData: [String: Any] = [:], rssi: NSNumber = 127, peerConnected: Bool = false) {
         dispatchPrecondition(condition: .onQueue(managerQueue))
 
         if let delegate = delegate {
@@ -1347,7 +1221,7 @@ class G7BluetoothManager: NSObject {
                     peripheralManager.peripheral = peripheral
                     // Swapping `.peripheral` on the existing manager does NOT fire the
                     // activePeripheralManager didSet that maintains activePeripheralIdentifier, so set it
-                    // explicitly — otherwise the re-kick/retry guards compare against a stale UUID (M-a).
+                    // explicitly — otherwise the retry guards compare against a stale UUID (M-a).
                     lockedPeripheralIdentifier.value = peripheral.identifier
                 } else {
                     activePeripheralManager = makeOrReusePeripheralManager(peripheral)
@@ -1357,8 +1231,20 @@ class G7BluetoothManager: NSObject {
                 if let arm = acquisitionArm {
                     arm.found(peripheral)
                 } else {
-                    self.connectIfNotInFlight(peripheral, options: connectOptions)
+                    self.connectIfNotInFlight(peripheral)
                 }
+
+            case .identify:
+                if !peerConnected, peripheral.state == .disconnected,
+                   let last = lastIdentifyConnect[peripheral.identifier],
+                   Date().timeIntervalSince(last) < Self.identifyConnectInterval {
+                    log.default("Not connecting to %{public}@: identify link less than %d s ago", peripheral.identifier.uuidString, Int(Self.identifyConnectInterval))
+                    return
+                }
+                if peripheral.state == .disconnected {
+                    lastIdentifyConnect[peripheral.identifier] = Date()
+                }
+                fallthrough
 
             case .connect:
                 // Pairing hears repeat advertisements from the same candidate;
@@ -1418,33 +1304,16 @@ extension G7BluetoothManager: CBCentralManagerDelegate {
                 SensorServiceUUID.advertisement.cbUUID,
                 SensorServiceUUID.cgmService.cbUUID
             ]])
-            // TRIO-101: willRestoreState precedes poweredOn, so a restored, already-connected active
-            // peripheral could not be resumed there (didConnect's readied call is gated on
-            // .poweredOn). Always clear the marker so a later poweredOn after a radio reset cannot
-            // act on a stale one.
-            let pendingResume = pendingRestoredConnectedResume
-            pendingRestoredConnectedResume = nil
-            if let pendingResume = pendingResume {
-                if let active = activePeripheral, active.identifier == pendingResume {
-                    if active.state == .connected {
-                        emitG7Telemetry("restored_connected_resumed", "timing=powered_on arm=\(acquisitionArm != nil ? "on" : "off") peripheral=\(pendingResume.uuidString)")
-                        self.centralManager(central, didConnect: active)
-                    } else {
-                        emitG7Telemetry("restored_connected_resume_skipped", "reason=not_connected peripheral=\(pendingResume.uuidString)")
-                    }
-                } else {
-                    emitG7Telemetry("restored_connected_resume_skipped", "reason=not_active peripheral=\(pendingResume.uuidString)")
-                }
-            }
-            // TRIO-101: stale restored connects deferred from willRestoreState (cancel is ignored
-            // before .poweredOn). Always clear so a later poweredOn cannot act on a stale list.
-            let pendingCancels = pendingStaleRestoredCancels
-            pendingStaleRestoredCancels = []
-            if !pendingCancels.isEmpty {
-                cancelStaleRestoredConnects(pendingCancels, timing: "powered_on")
-            }
+            managerQueue_handleRestoredPeripherals()
             managerQueue_scanForPeripheral()
-        case .resetting, .poweredOff, .unauthorized, .unknown, .unsupported:
+        case .unknown, .unsupported:
+            // Possibly CoreBluetooth's false report (see `schedulePoweredOnRecheck`): on a watch, a second
+            // central claiming the restore identifier gets `.unsupported` and no corrective update. Waiting
+            // for a scan request would wait for ever: nothing asks once this arrives.
+            reconnectLog("Bluetooth reported \(central.state == .unknown ? "unknown" : "unsupported") to the sensor connection; rechecking")
+            schedulePoweredOnRecheck()
+            fallthrough
+        case .resetting, .poweredOff, .unauthorized:
             fallthrough
         @unknown default:
             acquisitionArm?.radioDown()
@@ -1465,76 +1334,81 @@ extension G7BluetoothManager: CBCentralManagerDelegate {
             return
         }
 
-        let restoredPeripherals = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral]
+        let restoredFromState = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral]
         // M2: make CB state restoration observable in telemetry. `willRestoreState` previously logged
         // only via OSLog (invisible to BetterStack), so whether watchOS ever relaunches us for BLE was
         // unmeasurable. C-217 Task 4: since_reinit_s + restored_ids observe restore-identifier reuse — a
         // small since_reinit_s is the undocumented in-process replay; restored_ids shows wedged re-inheritance.
         let restoredIdsStr: String
-        if let peripherals = restoredPeripherals, !peripherals.isEmpty {
+        if let peripherals = restoredFromState, !peripherals.isEmpty {
             restoredIdsStr = peripherals.map { $0.identifier.uuidString }.joined(separator: ",")
         } else {
             restoredIdsStr = "none"
         }
         emitG7Telemetry(
             "will_restore_state",
-            "restored_peripherals=\(restoredPeripherals?.count ?? 0) since_reinit_s=\(lastCentralReinitAt.map { Int(Date().timeIntervalSince($0)) } ?? -1) restored_ids=\(restoredIdsStr)"
+            "restored_peripherals=\(restoredFromState?.count ?? 0) since_reinit_s=\(lastCentralReinitAt.map { Int(Date().timeIntervalSince($0)) } ?? -1) restored_ids=\(restoredIdsStr)"
         )
 
-        if let peripherals = restoredPeripherals {
+        if let peripherals = restoredFromState {
             let line = "RESTORED by the system — relaunched for Bluetooth with \(peripherals.count) peripheral(s): "
                 + peripherals.map { "\($0.name ?? "unnamed") state=\($0.state.rawValue)" }.joined(separator: ", ")
             log.default("%{public}@", line)
             delegate?.bluetoothManager(self, logEvent: line)
-            for peripheral in peripherals {
-                log.default("Restoring peripheral from state: %{public}@", peripheral.identifier.uuidString)
-                handleDiscoveredPeripheral(peripheral)
-                acquisitionArm?.restored(peripheral)
-            }
-
-            // TRIO-101: restore does not re-deliver didConnect for a link already up, and with the
-            // arm off nothing else starts auth/session (52 of 236-export relaunches had the active
-            // sensor connected; 50 never got didConnect). willRestoreState precedes poweredOn, so
-            // resume now only if the radio is already on; otherwise defer to poweredOn.
-            pendingRestoredConnectedResume = nil
-            #if os(watchOS)
-            let isWatchOS = true
-            #else
-            let isWatchOS = false
-            #endif
-            if let peripheral = peripherals.first(where: { $0.identifier == activePeripheralIdentifier }) {
-                switch Self.restoredConnectedResume(
-                    isWatchOS: isWatchOS,
-                    armActive: acquisitionArm != nil,
-                    isActivePeripheral: true,
-                    state: peripheral.state,
-                    centralPoweredOn: central.state == .poweredOn
-                ) {
-                case .resumeNow:
-                    emitG7Telemetry("restored_connected_resumed", "timing=immediate peripheral=\(peripheral.identifier.uuidString)")
-                    self.centralManager(central, didConnect: peripheral)
-                case .deferToPoweredOn:
-                    pendingRestoredConnectedResume = peripheral.identifier
-                case .none:
-                    break
+            if acquisitionArm != nil {
+                for peripheral in peripherals {
+                    log.default("Restoring peripheral from state: %{public}@", peripheral.identifier.uuidString)
+                    handleDiscoveredPeripheral(peripheral)
+                    acquisitionArm?.restored(peripheral)
                 }
-            }
-
-            // TRIO-101: cancel restored connects to peripherals the delegate declined (old, expired
-            // sensors). The arm manages its own restored connects, so stock path only. A belated
-            // didDisconnect/didFailToConnect for these is harmless: not active and not managed, they
-            // reach only resumeAfterLinkEnded's rescan, which managerQueue_scanForPeripheral gates.
-            // CoreBluetooth ignores cancelPeripheralConnection unless the central is .poweredOn, and
-            // willRestoreState precedes poweredOn — so cancel now only if the radio is already on,
-            // otherwise defer to poweredOn.
-            if acquisitionArm == nil {
+            } else {
+                restoredPeripherals = peripherals
                 if central.state == .poweredOn {
-                    cancelStaleRestoredConnects(peripherals, timing: "immediate")
-                } else {
-                    pendingStaleRestoredCancels = peripherals
+                    managerQueue_handleRestoredPeripherals()
                 }
             }
         }
+    }
+
+    // CoreBluetooth drops a connect made before power-on, leaving a restored peripheral
+    // connecting with no request behind it; a restored connected one gets no didConnect.
+    private func managerQueue_handleRestoredPeripherals() {
+        dispatchPrecondition(condition: .onQueue(managerQueue))
+
+        let peripherals = restoredPeripherals
+        restoredPeripherals = []
+        for peripheral in peripherals {
+            log.default("Restoring peripheral from state: %{public}@", peripheral.identifier.uuidString)
+            let wasManaged = managedPeripherals[peripheral.identifier] != nil
+            handleDiscoveredPeripheral(peripheral)
+            if !wasManaged, peripheral.state == .connected, peripheral != activePeripheral,
+               managedPeripherals[peripheral.identifier] != nil {
+                centralManager(centralManager, didConnect: peripheral)
+            }
+        }
+
+        // TRIO-101: restore does not re-deliver didConnect for a link already up, and with the arm off
+        // nothing else starts auth/session. This runs only once the central is poweredOn.
+        #if os(watchOS)
+        let isWatchOS = true
+        #else
+        let isWatchOS = false
+        #endif
+        if let active = peripherals.first(where: { $0.identifier == activePeripheralIdentifier }),
+           Self.restoredConnectedResume(
+               isWatchOS: isWatchOS,
+               armActive: acquisitionArm != nil,
+               isActivePeripheral: true,
+               state: active.state,
+               centralPoweredOn: centralManager.state == .poweredOn
+           ) == .resumeNow {
+            emitG7Telemetry("restored_connected_resumed", "timing=powered_on peripheral=\(active.identifier.uuidString)")
+            centralManager(centralManager, didConnect: active)
+        }
+
+        // TRIO-101: cancel restored connects to peripherals the delegate declined (old, expired sensors).
+        // Stock path only; `cancelStaleRestoredConnects` re-checks the predicate and the arm itself.
+        cancelStaleRestoredConnects(peripherals, timing: "powered_on")
     }
 
     /// TRIO-101: cancels restored connects to peripherals the delegate declined. Re-evaluates the
@@ -1584,26 +1458,20 @@ extension G7BluetoothManager: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         dispatchPrecondition(condition: .onQueue(managerQueue))
         emitG7Telemetry("did_connect", "peripheral=\(peripheral.identifier.uuidString)")
-        // C-210-6 (review H): zombie-age baseline — ACTIVE binding only, so a did_connect for a
-        // non-active managed peripheral can't refresh the active zombie's connection clock.
-        if peripheral.identifier == activePeripheralIdentifier {
-            // C-212-2 (review): refresh the zombie clock for the CURRENT attempt only — when a connect
-            // WE issued is still pending (connectIssuedAt set, before the watchdog clears it on its
-            // .connected tick). This both (a) always gives a genuinely new session a fresh baseline even
-            // if the prior disconnect/fail callback was missed (the new connect set connectIssuedAt), and
-            // (b) ignores a belated/duplicate didConnect on a long-lived zombie (whose connectIssuedAt was
-            // already cleared by the watchdog), so it can't reset the clock and suppress
-            // shouldRekickBoundStalled. (The C-210-6 review-D adopt path seeds the clock separately.)
-            if bindingState.connectIssuedAt != nil {
-                bindingState.currentConnectionStartedAt = Date()
-            }
-            // C-212-1 (review): do NOT clear connectIssuedAt here — the watchdog clears it on a
-            // `.connected` tick. A belated didConnect from a cancelled attempt must not disarm a newer
-            // attempt's watchdog. (currentConnectionStartedAt stays the C-210-6 zombie clock.)
+        // Start discovery before anything else; a shared link can end within a couple of seconds.
+        if acquisitionArm == nil, peripheral == activePeripheral, let peripheralManager = managedPeripherals[peripheral.identifier] {
+            peripheralManager.startEarlySetup(subscribing: delegate?.bluetoothManagerEarlySubscriptions(self) ?? [])
         }
+
         acquisitionArm?.connected(peripheral)
 
         log.default("%{public}@: %{public}@", #function, peripheral)
+
+        if peripheral == activePeripheral {
+            if acquisitionArm == nil {
+                holdLink(reason: "G7 link", upTo: 30)
+            }
+        }
 
         if let peripheralManager = managedPeripherals[peripheral.identifier] {
             peripheralManager.centralManager(central, didConnect: peripheral)
@@ -1622,18 +1490,6 @@ extension G7BluetoothManager: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         dispatchPrecondition(condition: .onQueue(managerQueue))
-        // TRIO-101: why the link ended decides the reconnect mode (see `reconnectPlan`).
-        let cause: LinkEndCause
-        if let error = error as NSError?, CBError(_nsError: error).code == .peripheralDisconnected {
-            cause = .remoteClose
-        } else {
-            cause = .localCancel
-        }
-        // C-210-6 (review A): clear the connection clock only when the ACTIVE binding disconnects, so
-        // a stray non-active peripheral's disconnect can't suppress re-kick for the active zombie.
-        if peripheral.identifier == activePeripheralIdentifier {
-            bindingState.currentConnectionStartedAt = nil
-        }
         // C-212-1 (review #1): do NOT clear connectIssuedAt here. A belated callback from a CANCELLED
         // connect can arrive after the watchdog already re-issued a new connect; clearing the marker
         // then would kill the NEW attempt's watchdog and re-wedge. connectIssuedAt is owned by connect
@@ -1651,7 +1507,14 @@ extension G7BluetoothManager: CBCentralManagerDelegate {
         }
 
         if let peripheralManager = managedPeripherals[peripheral.identifier] {
-            self.delegate?.peripheralDidDisconnect(self, peripheralManager: peripheralManager, wasRemoteDisconnect: cause == .remoteClose)
+            peripheralManager.endEarlySetup()
+            let remoteDisconnect: Bool
+            if let error = error as NSError?, CBError(_nsError: error).code == .peripheralDisconnected {
+                remoteDisconnect = true
+            } else {
+                remoteDisconnect = false
+            }
+            self.delegate?.peripheralDidDisconnect(self, peripheralManager: peripheralManager, wasRemoteDisconnect: remoteDisconnect)
         }
 
         if peripheral != activePeripheral {
@@ -1659,15 +1522,11 @@ extension G7BluetoothManager: CBCentralManagerDelegate {
         }
 
         if acquisitionArm?.disconnected(peripheral, error: error) == true { return }
-        resumeAfterLinkEnded(peripheral, cause: cause)
+        resumeAfterLinkEnded(peripheral)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         dispatchPrecondition(condition: .onQueue(managerQueue))
-        // C-210-6 (review A): active binding only (see didDisconnect).
-        if peripheral.identifier == activePeripheralIdentifier {
-            bindingState.currentConnectionStartedAt = nil
-        }
         // C-212-1 (review #1): do NOT clear connectIssuedAt here (see didDisconnect) — a belated
         // callback from a cancelled attempt must not kill a newer attempt's watchdog.
         emitG7Telemetry(
@@ -1687,7 +1546,7 @@ extension G7BluetoothManager: CBCentralManagerDelegate {
             managedPeripherals.removeValue(forKey: peripheral.identifier)
         }
 
-        resumeAfterLinkEnded(peripheral, cause: .failedToConnect)
+        resumeAfterLinkEnded(peripheral)
     }
 }
 

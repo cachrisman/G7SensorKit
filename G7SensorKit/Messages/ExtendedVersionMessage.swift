@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import LoopKit
 
 public struct ExtendedVersionMessage: SensorMessage, Equatable {
     public let sessionLength: TimeInterval

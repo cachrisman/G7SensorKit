@@ -7,8 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		3B0FD2A52D803BF100E5E921 /* LoopKitUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3B0FD2A42D803BF000E5E921 /* LoopKitUI.framework */; platformFilter = ios; };
-		54A120772FA937D100AB0BE8 /* G7Telemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54A120762FA937D100AB0BE8 /* G7Telemetry.swift */; };
 		FE87266E3AE98CA87D903665 /* G7PCert.swift in Sources */ = {isa = PBXBuildFile; fileRef = 324F8C967DDB24EB158A1A45 /* G7PCert.swift */; };
 		2BC9F3807D05FB72B54407C6 /* G7Authenticator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 899E19256E3224A54FA35AD8 /* G7Authenticator.swift */; };
 		FADE00000000000000000330 /* Locked.swift in Sources */ = {isa = PBXBuildFile; fileRef = C17F513B291EB13D00555EB5 /* Locked.swift */; };
@@ -22,8 +20,11 @@
 		1689B0403302877CE35C8BF3 /* TransmitterVersionMessageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9491D07D366D9B6E1486F1F6 /* TransmitterVersionMessageTests.swift */; };
 		FADE0000000000000000032C /* G7BluetoothManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C17F50E7291EAC6500555EB5 /* G7BluetoothManager.swift */; };
 		FADE00000000000000000341 /* G7WatchAcquisition.swift in Sources */ = {isa = PBXBuildFile; fileRef = FADE00000000000000000340 /* G7WatchAcquisition.swift */; };
+		08371A6E0FDA4827041807A4 /* G7WatchPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECF5216B24A9A73E01C113B9 /* G7WatchPlugin.swift */; };
 		FADE00000000000000000336 /* G7PeripheralManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C17F50E4291EAC6500555EB5 /* G7PeripheralManager.swift */; };
 		FADE00000000000000000334 /* G7Sensor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C17F50E1291EAC6500555EB5 /* G7Sensor.swift */; };
+		54A120772FA937D100AB0BE8 /* G7Telemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54A120762FA937D100AB0BE8 /* G7Telemetry.swift */; };
+		FADE00000000000000000342 /* G7Telemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54A120762FA937D100AB0BE8 /* G7Telemetry.swift */; };
 		44ED51DCD84D31C49A0562A5 /* G7DisplayType.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0ED7F4C52EF2B7DCF8DFFB /* G7DisplayType.swift */; };
 		FADE0000000000000000032A /* OSLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1409A08291EC22F006BE8D0 /* OSLog.swift */; };
 		23C825825ED9241FDEE8B666 /* G7BigUInt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B28BDB6307B48D8B1DA03E3 /* G7BigUInt.swift */; };
@@ -36,10 +37,12 @@
 		2ED1C8E18DD717A8FB98CD3C /* G7AES.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C50AD3678079467EE110CD1 /* G7AES.swift */; };
 		3105BF303A53E64B9C14C4DE /* G7LifecycleBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7244B8E7EFF1898AF50B85EB /* G7LifecycleBar.swift */; };
 		310BA65F04D790184F86A2AF /* G7PreviousSensorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A3F076AE2157B22DE43B91A /* G7PreviousSensorView.swift */; };
+		989B299CBB636C03C308CB1F /* G7SensorIdentityRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD7D0BB0666B02D0D4EBCC81 /* G7SensorIdentityRows.swift */; };
 		FADE00000000000000000325 /* G7CGMManagerState.swift in Sources */ = {isa = PBXBuildFile; fileRef = C17F50E6291EAC6500555EB5 /* G7CGMManagerState.swift */; };
 		33D21C38F39F73BCDFCFC0C5 /* G7ShareSignInView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01B1A199C4CD5420A75C58E4 /* G7ShareSignInView.swift */; };
 		221B2CC34EE4A73751120F76 /* G7CalibrationMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF238DACCD930310363D3EB5 /* G7CalibrationMessage.swift */; };
 		FADE00000000000000000323 /* G7Opcode.swift in Sources */ = {isa = PBXBuildFile; fileRef = C17F50E3291EAC6500555EB5 /* G7Opcode.swift */; };
+		3B0FD2A52D803BF100E5E921 /* LoopKitUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3B0FD2A42D803BF000E5E921 /* LoopKitUI.framework */; };
 		3C0E7E072DEBAD9E27C4E3E8 /* G7LifecycleAlert.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BAFBA741A5D33EDA31E9122 /* G7LifecycleAlert.swift */; };
 		3EDC19C8067352F7FBC21C26 /* G7DisplayType.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0ED7F4C52EF2B7DCF8DFFB /* G7DisplayType.swift */; };
 		49563257D2DEE29AABBFEC7D /* G7P256.swift in Sources */ = {isa = PBXBuildFile; fileRef = 081992BE86DC6126B0151B4F /* G7P256.swift */; };
@@ -143,7 +146,7 @@
 		C1E71720292D84FE00DA646F /* G7ProgressBarState.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1E7171F292D84FE00DA646F /* G7ProgressBarState.swift */; };
 		FADE00000000000000000335 /* G7GlucoseMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = C17F50E8291EAC6500555EB5 /* G7GlucoseMessage.swift */; };
 		FC325E86CDFE4002B0A5C260 /* G7P256Field.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F713A6F599C418A89815F3F /* G7P256Field.swift */; };
-		FADE00000000000000000342 /* G7Telemetry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54A120762FA937D100AB0BE8 /* G7Telemetry.swift */; };
+		FADE00000000000000000311 /* LoopKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FADE00000000000000000301 /* LoopKit.framework */; };
 		CF8E76B21D92A5ED046EBA26 /* G7Advertisement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14C635B2D3F90E42F5907A39 /* G7Advertisement.swift */; };
 		D2F6C2D8999636C3D4F31DB1 /* G7AdvertisementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 742542EDF25C573BA2E8B09A /* G7AdvertisementTests.swift */; };
 		D3CEBAE892F7B88160295F5F /* G7CalibrationRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BA8EE3244D1FE42461E792D /* G7CalibrationRecord.swift */; };
@@ -232,10 +235,10 @@
 		E9DD3001208B28CF3DE59FB6 /* G7SensorIdentity.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = G7SensorIdentity.swift; sourceTree = "<group>"; };
 		324F8C967DDB24EB158A1A45 /* G7PCert.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = G7PCert.swift; sourceTree = "<group>"; };
 		3B0FD2A42D803BF000E5E921 /* LoopKitUI.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = LoopKitUI.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		54A120762FA937D100AB0BE8 /* G7Telemetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = G7Telemetry.swift; sourceTree = "<group>"; };
 		FADE00000000000000000302 /* G7SensorKit.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = G7SensorKit.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		43AE2890ABEAE0FB78B276F1 /* G7SensorPackageTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = G7SensorPackageTests.swift; sourceTree = "<group>"; };
 		4A3F076AE2157B22DE43B91A /* G7PreviousSensorView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = G7PreviousSensorView.swift; sourceTree = "<group>"; };
+		FD7D0BB0666B02D0D4EBCC81 /* G7SensorIdentityRows.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = G7SensorIdentityRows.swift; sourceTree = "<group>"; };
 		4CAA6FF14E0E9C16A25FD3B6 /* G7SessionMode.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = G7SessionMode.swift; sourceTree = "<group>"; };
 		588CB2A449236A6A47F4579B /* G7SessionModeMigrationTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = G7SessionModeMigrationTests.swift; sourceTree = "<group>"; };
 		6180916611D0990A46355025 /* G7PeripheralManager+Handshake.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "G7PeripheralManager+Handshake.swift"; sourceTree = "<group>"; };
@@ -290,6 +293,8 @@
 		C17F50E6291EAC6500555EB5 /* G7CGMManagerState.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = G7CGMManagerState.swift; sourceTree = "<group>"; };
 		C17F50E7291EAC6500555EB5 /* G7BluetoothManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = G7BluetoothManager.swift; sourceTree = "<group>"; };
 		FADE00000000000000000340 /* G7WatchAcquisition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = G7WatchAcquisition.swift; sourceTree = "<group>"; };
+		ECF5216B24A9A73E01C113B9 /* G7WatchPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = G7WatchPlugin.swift; sourceTree = "<group>"; };
+		54A120762FA937D100AB0BE8 /* G7Telemetry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = G7Telemetry.swift; sourceTree = "<group>"; };
 		C17F50E8291EAC6500555EB5 /* G7GlucoseMessage.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = G7GlucoseMessage.swift; sourceTree = "<group>"; };
 		C17F50F8291EAC9100555EB5 /* G7SensorKitUI.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = G7SensorKitUI.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		C17F50FA291EAC9100555EB5 /* G7SensorKitUI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = G7SensorKitUI.h; sourceTree = "<group>"; };
@@ -369,6 +374,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FADE00000000000000000311 /* LoopKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -512,7 +518,6 @@
 		C17F50DE291EAC6500555EB5 /* G7CGMManager */ = {
 			isa = PBXGroup;
 			children = (
-				54A120762FA937D100AB0BE8 /* G7Telemetry.swift */,
 				C17F50DF291EAC6500555EB5 /* G7BackfillMessage.swift */,
 				C17F50E7291EAC6500555EB5 /* G7BluetoothManager.swift */,
 				C17F50E5291EAC6500555EB5 /* G7CGMManager.swift */,
@@ -522,6 +527,8 @@
 				C17F50E4291EAC6500555EB5 /* G7PeripheralManager.swift */,
 				C17F50E1291EAC6500555EB5 /* G7Sensor.swift */,
 				FADE00000000000000000340 /* G7WatchAcquisition.swift */,
+				ECF5216B24A9A73E01C113B9 /* G7WatchPlugin.swift */,
+				54A120762FA937D100AB0BE8 /* G7Telemetry.swift */,
 				899E19256E3224A54FA35AD8 /* G7Authenticator.swift */,
 				6180916611D0990A46355025 /* G7PeripheralManager+Handshake.swift */,
 				4CAA6FF14E0E9C16A25FD3B6 /* G7SessionMode.swift */,
@@ -624,6 +631,7 @@
 				B85965DB1CB0331072FFC730 /* Onboarding */,
 				7244B8E7EFF1898AF50B85EB /* G7LifecycleBar.swift */,
 				4A3F076AE2157B22DE43B91A /* G7PreviousSensorView.swift */,
+				FD7D0BB0666B02D0D4EBCC81 /* G7SensorIdentityRows.swift */,
 				99878E3FDAD9DC23C298BD37 /* Calibration */,
 				A83C615FDD5582DDDBD42526 /* Share */,
 			);
@@ -916,6 +924,7 @@
 				FADE0000000000000000032B /* AlgorithmState.swift in Sources */,
 				FADE0000000000000000032C /* G7BluetoothManager.swift in Sources */,
 				FADE00000000000000000341 /* G7WatchAcquisition.swift in Sources */,
+				08371A6E0FDA4827041807A4 /* G7WatchPlugin.swift in Sources */,
 				FADE0000000000000000032D /* Data.swift in Sources */,
 				FADE0000000000000000032F /* G7LastReading.swift in Sources */,
 				FADE00000000000000000330 /* Locked.swift in Sources */,
@@ -964,7 +973,6 @@
 				C17F50E9291EAC6500555EB5 /* G7BackfillMessage.swift in Sources */,
 				C17F50ED291EAC6500555EB5 /* G7Opcode.swift in Sources */,
 				C17F5140291EB27D00555EB5 /* TimeInterval.swift in Sources */,
-				54A120772FA937D100AB0BE8 /* G7Telemetry.swift in Sources */,
 				C17F50F0291EAC6500555EB5 /* G7CGMManagerState.swift in Sources */,
 				C17F5145291EB45900555EB5 /* CBPeripheral.swift in Sources */,
 				C107607F2F059130008B2B39 /* ExtendedVersionMessage.swift in Sources */,
@@ -983,6 +991,7 @@
 				C17F50EB291EAC6500555EB5 /* G7Sensor.swift in Sources */,
 				C17F50F2291EAC6500555EB5 /* G7GlucoseMessage.swift in Sources */,
 				C17F50EE291EAC6500555EB5 /* G7PeripheralManager.swift in Sources */,
+				54A120772FA937D100AB0BE8 /* G7Telemetry.swift in Sources */,
 				23C825825ED9241FDEE8B666 /* G7BigUInt.swift in Sources */,
 				49563257D2DEE29AABBFEC7D /* G7P256.swift in Sources */,
 				2ED1C8E18DD717A8FB98CD3C /* G7AES.swift in Sources */,
@@ -1064,6 +1073,7 @@
 				276A1D9AF75BA8A64DA82CC0 /* G7SensorModel+Image.swift in Sources */,
 				3105BF303A53E64B9C14C4DE /* G7LifecycleBar.swift in Sources */,
 				310BA65F04D790184F86A2AF /* G7PreviousSensorView.swift in Sources */,
+				989B299CBB636C03C308CB1F /* G7SensorIdentityRows.swift in Sources */,
 				0C557E84497DE72C92503098 /* G7AlertsFromLoopView.swift in Sources */,
 				EF41639FF51B727324A04A49 /* G7NotificationPermissionsView.swift in Sources */,
 				86DE2F2A3F8F5B73AFED5E75 /* G7CalibrationFlowView.swift in Sources */,
@@ -1109,6 +1119,7 @@
 		FADE0000000000000000030A /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				INFOPLIST_FILE = "G7SensorKit/Info-watchOS.plist";
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -1142,13 +1153,14 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 4;
-				WATCHOS_DEPLOYMENT_TARGET = 10;
+				WATCHOS_DEPLOYMENT_TARGET = 10.6;
 			};
 			name = Release;
 		};
 		FADE00000000000000000309 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				INFOPLIST_FILE = "G7SensorKit/Info-watchOS.plist";
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -1182,7 +1194,7 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 4;
-				WATCHOS_DEPLOYMENT_TARGET = 10;
+				WATCHOS_DEPLOYMENT_TARGET = 10.6;
 			};
 			name = Debug;
 		};
@@ -1349,8 +1361,7 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,4";
-				WATCHOS_DEPLOYMENT_TARGET = 10;
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -1386,8 +1397,7 @@
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,4";
-				WATCHOS_DEPLOYMENT_TARGET = 10;
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};

@@ -9,7 +9,6 @@
 //  nightscout/share2nightscout-bridge, and the error codes the service
 //  returns to xDrip and xdripswift).
 //
-#if os(iOS)
 
 import Foundation
 import LoopKit
@@ -262,4 +261,3 @@ public final class G7ShareClient {
     }
 }
 
-#endif
