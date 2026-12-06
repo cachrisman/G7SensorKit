@@ -419,6 +419,10 @@ class G7BluetoothManager: NSObject {
     /// Restored before Bluetooth is on, when a connect would be dropped. Confined to `managerQueue`.
     private var restoredPeripherals: [CBPeripheral] = []
 
+    /// TRIO-148: arm only. Restored, already-connected peripherals the arm saw before poweredOn, where
+    /// its `restored()` defers; re-delivered to the arm at poweredOn. Confined to `managerQueue`.
+    private var armDeferredRestoredPeripherals: [CBPeripheral] = []
+
     /// There is exactly one of these per session, and a pairing run borrows
     /// it rather than building a second: only one central per app may claim
     /// the restore identifier, and sharing the central is what lets the
@@ -749,7 +753,8 @@ class G7BluetoothManager: NSObject {
     /// didConnect only readies the link (starts auth) once the central is poweredOn. Only watchOS,
     /// the active binding and `.connected` qualify. Stock: resume now if poweredOn, else at
     /// poweredOn. Arm on: the arm's `restored()` already synthesizes didConnect when poweredOn
-    /// (do not double it); before poweredOn it does not, so defer to poweredOn.
+    /// (do not double it); before poweredOn it does not, so defer to poweredOn. That arm deferral is
+    /// resumed through the arm from `managerQueue_handleRestoredPeripherals` (TRIO-148).
     static func restoredConnectedResume(isWatchOS: Bool, armActive: Bool, isActivePeripheral: Bool, state: CBPeripheralState, centralPoweredOn: Bool) -> RestoredConnectedResume {
         guard isWatchOS, isActivePeripheral, state == .connected else { return .none }
         if centralPoweredOn {
@@ -1360,6 +1365,9 @@ extension G7BluetoothManager: CBCentralManagerDelegate {
                     log.default("Restoring peripheral from state: %{public}@", peripheral.identifier.uuidString)
                     handleDiscoveredPeripheral(peripheral)
                     acquisitionArm?.restored(peripheral)
+                    if central.state != .poweredOn, peripheral.state == .connected {
+                        armDeferredRestoredPeripherals.append(peripheral)
+                    }
                 }
             } else {
                 restoredPeripherals = peripherals
@@ -1374,6 +1382,18 @@ extension G7BluetoothManager: CBCentralManagerDelegate {
     // connecting with no request behind it; a restored connected one gets no didConnect.
     private func managerQueue_handleRestoredPeripherals() {
         dispatchPrecondition(condition: .onQueue(managerQueue))
+
+        // TRIO-148: re-deliver links the arm deferred before poweredOn; `restored()` now synthesizes
+        // didConnect itself. Never cancels or re-kicks a link: only still-connected, wanted ones.
+        let armDeferred = armDeferredRestoredPeripherals
+        armDeferredRestoredPeripherals = []
+        if acquisitionArm != nil {
+            for peripheral in armDeferred where peripheral.state == .connected
+                && (peripheral.identifier == activePeripheralIdentifier || managedPeripherals[peripheral.identifier] != nil) {
+                emitG7Telemetry("restored_connected_resumed", "timing=powered_on path=arm peripheral=\(peripheral.identifier.uuidString)")
+                acquisitionArm?.restored(peripheral)
+            }
+        }
 
         let peripherals = restoredPeripherals
         restoredPeripherals = []
